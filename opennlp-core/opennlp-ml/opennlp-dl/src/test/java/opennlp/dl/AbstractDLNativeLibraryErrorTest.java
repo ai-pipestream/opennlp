@@ -24,38 +24,88 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+/**
+ * Tests the platform hint {@link AbstractDL#initializeNative} adds to ONNX Runtime native
+ * loading errors. The test class path has the CPU ONNX Runtime artifact, which bundles a
+ * native library for Linux on x86-64 and none for Solaris on SPARC.
+ */
 class AbstractDLNativeLibraryErrorTest {
 
+  private static final String UNSUPPORTED_OS = "SunOS";
+  private static final String UNSUPPORTED_ARCH = "sparcv9";
+  private static final String SUPPORTED_OS = "Linux";
+  private static final String SUPPORTED_ARCH = "amd64";
+
   @Test
-  void reportsPlatformAndCpuAlternativeWhenNativeLibraryCannotLoad() {
-    final UnsatisfiedLinkError original = new UnsatisfiedLinkError("synthetic loader failure");
+  void returnsTheResultWhenTheCallSucceeds() {
+    assertEquals("session", AbstractDL.initializeNative(() -> "session",
+        UNSUPPORTED_OS, UNSUPPORTED_ARCH));
+  }
+
+  @Test
+  void namesThePlatformWhenNoNativeLibraryIsBundled() {
+    final UnsatisfiedLinkError original = new UnsatisfiedLinkError("no onnxruntime");
 
     final UnsatisfiedLinkError wrapped = assertThrows(UnsatisfiedLinkError.class,
         () -> AbstractDL.initializeNative(() -> {
           throw original;
-        }, "macOS", "aarch64"));
+        }, UNSUPPORTED_OS, UNSUPPORTED_ARCH));
 
-    assertEquals("Could not load ONNX Runtime native library for macOS/aarch64"
-        + ". opennlp-dl-gpu bundles native libraries only for linux-x64 and win-x64; "
-        + "opennlp-dl provides CPU inference for linux-x64, linux-aarch64, osx-aarch64, "
-        + "and win-x64.", wrapped.getMessage());
+    assertTrue(wrapped.getMessage().contains(UNSUPPORTED_OS + "/" + UNSUPPORTED_ARCH));
     assertSame(original, wrapped.getCause());
   }
 
   @Test
-  void preservesGuidanceAfterOnnxClassInitializationFails() {
-    final NoClassDefFoundError original = new NoClassDefFoundError(
-        "Could not initialize class ai.onnxruntime.OrtEnvironment");
+  void keepsTheOriginalErrorWhenANativeLibraryIsBundled() {
+    final UnsatisfiedLinkError original = new UnsatisfiedLinkError("libgomp.so.1 missing");
+
+    assertSame(original, assertThrows(UnsatisfiedLinkError.class,
+        () -> AbstractDL.initializeNative(() -> {
+          throw original;
+        }, SUPPORTED_OS, SUPPORTED_ARCH)));
+  }
+
+  @Test
+  void namesThePlatformAfterAFailedClassInitialization() {
+    final NoClassDefFoundError original = failedClassInitialization();
+
     final NoClassDefFoundError wrapped = assertThrows(NoClassDefFoundError.class,
-        () -> AbstractDL.initializeNative(() -> { throw original; }, "linux", "x86_64"));
-    assertTrue(wrapped.getMessage().contains("linux/x86_64"));
+        () -> AbstractDL.initializeNative(() -> {
+          throw original;
+        }, UNSUPPORTED_OS, UNSUPPORTED_ARCH));
+
+    assertTrue(wrapped.getMessage().contains(UNSUPPORTED_OS + "/" + UNSUPPORTED_ARCH));
     assertSame(original, wrapped.getCause());
   }
 
   @Test
-  void doesNotMaskUnrelatedMissingClasses() {
-    final NoClassDefFoundError original = new NoClassDefFoundError("other/Dependency");
+  void keepsAFailedClassInitializationWhenANativeLibraryIsBundled() {
+    final NoClassDefFoundError original = failedClassInitialization();
+
     assertSame(original, assertThrows(NoClassDefFoundError.class,
-        () -> AbstractDL.initializeNative(() -> { throw original; }, "linux", "x86_64")));
+        () -> AbstractDL.initializeNative(() -> {
+          throw original;
+        }, SUPPORTED_OS, SUPPORTED_ARCH)));
+  }
+
+  @Test
+  void keepsAMissingClassThatIsNotAFailedInitialization() {
+    final NoClassDefFoundError original = new NoClassDefFoundError("other/Dependency");
+
+    assertSame(original, assertThrows(NoClassDefFoundError.class,
+        () -> AbstractDL.initializeNative(() -> {
+          throw original;
+        }, UNSUPPORTED_OS, UNSUPPORTED_ARCH)));
+  }
+
+  /**
+   * Builds the error the JVM throws on a second use of a class whose static initializer failed:
+   * a {@link NoClassDefFoundError} caused by an {@link ExceptionInInitializerError}.
+   */
+  private static NoClassDefFoundError failedClassInitialization() {
+    final NoClassDefFoundError error =
+        new NoClassDefFoundError("Could not initialize class ai.onnxruntime.OrtEnvironment");
+    error.initCause(new ExceptionInInitializerError("java.lang.UnsatisfiedLinkError: no onnxruntime"));
+    return error;
   }
 }
